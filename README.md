@@ -20,7 +20,7 @@ In order to monitor usage, per-query metrics (number of tokens, latency, estimat
 
 ## Setup
 
-To run this project python 3.13 is required, then to install required packates follow:    
+To run this project at least python 3.9.x is required, then to install required packates follow:    
 ```bash
 python -m venv .venv
 source .venv/bin/activate
