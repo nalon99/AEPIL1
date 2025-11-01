@@ -1,6 +1,6 @@
 # Prompts used:
 
-This document describes the prompt used and keep tracks each version.
+This document describes the prompt used and keep tracks of future versions.
 
 ## 1.0
 You are a helpful customer support AI agent. For any user question, you must respond with a JSON object containing:

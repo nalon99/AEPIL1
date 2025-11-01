@@ -222,4 +222,4 @@ Those results can be summarized as:
 # Improvements
 
 Despite the reduction of cost for high volume requests by using GPT-4.1 nano model, the recommended actions are similar to what suggested by GPT-4 model, but GPT-4 model offers some additional actions, and it has a little better confidence than GPT-4.1 nano model.  
-An improvement might be to add more context in the process of building the prompt request, and add examples to use. 
+An improvement might be to add more context in the process of building the prompt request, and add more examples to use. 
