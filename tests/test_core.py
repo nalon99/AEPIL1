@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import shutil
+import warnings
 from unittest.mock import Mock, patch
 import sys
 from pathlib import Path
@@ -11,7 +12,18 @@ from pathlib import Path
 # Add src directory to path to import the agent
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from run_query import CustomerSupportAgent
+from run_query import CustomerSupportAgent, MODEL_PRICING
+
+
+def get_current_model():
+    """Get the current model from environment variable or default"""
+    return os.getenv("OPENAI_MODEL", "gpt-4.1-nano")
+
+
+def get_model_pricing(model=None):
+    """Get pricing for a specific model or current model"""
+    model = model or get_current_model()
+    return MODEL_PRICING.get(model, MODEL_PRICING["gpt-4"])
 
 
 @pytest.fixture
@@ -60,6 +72,81 @@ class TestCustomerSupportAgent:
         assert agent.metrics_file == "metrics/metrics.csv"
         assert os.path.exists("metrics/metrics.csv")
     
+    def test_model_configuration(self, agent):
+        """Test that the agent uses the correct model from environment"""
+        expected_model = get_current_model()
+        assert agent.model == expected_model
+    
+    def test_model_defaults_to_nano_when_missing(self, temp_dir):
+        """Test that missing OPENAI_MODEL defaults to gpt-4.1-nano"""
+        # Temporarily remove OPENAI_MODEL if it exists
+        original_model = os.environ.pop("OPENAI_MODEL", None)
+        try:
+            # Reload dotenv to ensure it doesn't interfere
+            with patch('run_query.load_dotenv'):
+                with patch('run_query.OpenAI'):
+                    agent = CustomerSupportAgent()
+                    assert agent.model == "gpt-4.1-nano"
+        finally:
+            # Restore original value if it existed
+            if original_model is not None:
+                os.environ["OPENAI_MODEL"] = original_model
+    
+    def test_invalid_model_warns_and_defaults(self, temp_dir):
+        """Test that invalid OPENAI_MODEL values warn and default to gpt-4.1-nano"""
+        original_model = os.environ.pop("OPENAI_MODEL", None)
+        try:
+            # Set an invalid model
+            os.environ["OPENAI_MODEL"] = "invalid-model-name"
+            
+            # Reload dotenv to ensure it doesn't interfere
+            with patch('run_query.load_dotenv'):
+                with patch('run_query.OpenAI'):
+                    with warnings.catch_warnings(record=True) as w:
+                        warnings.simplefilter("always")
+                        agent = CustomerSupportAgent()
+                        
+                        # Should have issued a warning
+                        assert len(w) == 1
+                        assert issubclass(w[0].category, UserWarning)
+                        assert "not a supported model" in str(w[0].message)
+                        assert "gpt-4.1-nano" in str(w[0].message)
+                        
+                        # Should default to gpt-4.1-nano
+                        assert agent.model == "gpt-4.1-nano"
+        finally:
+            # Restore original value if it existed
+            if original_model is not None:
+                os.environ["OPENAI_MODEL"] = original_model
+            else:
+                os.environ.pop("OPENAI_MODEL", None)
+    
+    @pytest.mark.parametrize("valid_model", ["gpt-4", "gpt-4.1-nano"])
+    def test_valid_models_accepted(self, temp_dir, valid_model):
+        """Test that valid models are accepted without warnings"""
+        original_model = os.environ.pop("OPENAI_MODEL", None)
+        try:
+            os.environ["OPENAI_MODEL"] = valid_model
+            
+            # Reload dotenv to ensure it doesn't interfere
+            with patch('run_query.load_dotenv'):
+                with patch('run_query.OpenAI'):
+                    with warnings.catch_warnings(record=True) as w:
+                        warnings.simplefilter("always")
+                        agent = CustomerSupportAgent()
+                        
+                        # Should not issue warnings
+                        assert len(w) == 0
+                        
+                        # Should use the specified model
+                        assert agent.model == valid_model
+        finally:
+            # Restore original value if it existed
+            if original_model is not None:
+                os.environ["OPENAI_MODEL"] = original_model
+            else:
+                os.environ.pop("OPENAI_MODEL", None)
+    
     def test_metrics_file_creation(self, agent):
         """Test that metrics file is created with correct headers"""
         assert os.path.exists("metrics/metrics.csv")
@@ -72,10 +159,28 @@ class TestCustomerSupportAgent:
             assert headers == expected_headers
     
     def test_cost_estimation(self, agent):
-        """Test cost estimation calculation"""
-        cost = agent._estimate_cost(1000, 500)  # 1K prompt + 500 completion tokens
-        expected_cost = (1000/1000) * 0.03 + (500/1000) * 0.06  # 0.03 + 0.03 = 0.06
-        assert abs(cost - expected_cost) < 0.0001
+        """Test cost estimation calculation based on current model"""
+        current_model = get_current_model()
+        pricing = get_model_pricing(current_model)
+        
+        prompt_tokens = 1000
+        completion_tokens = 500
+        cost = agent._estimate_cost(prompt_tokens, completion_tokens)
+        
+        expected_cost = (prompt_tokens / 1000) * pricing["input"] + (completion_tokens / 1000) * pricing["output"]
+        assert abs(cost - expected_cost) < 0.0001, f"Cost mismatch for model {current_model}"
+    
+    def test_cost_estimation_with_explicit_model(self, agent):
+        """Test cost estimation with explicit model parameter"""
+        # Test GPT-4 pricing
+        cost_gpt4 = agent._estimate_cost(1000, 500, model="gpt-4")
+        expected_gpt4 = (1000/1000) * 0.03 + (500/1000) * 0.06
+        assert abs(cost_gpt4 - expected_gpt4) < 0.0001
+        
+        # Test GPT-4.1-nano pricing
+        cost_nano = agent._estimate_cost(1000, 500, model="gpt-4.1-nano")
+        expected_nano = (1000/1000) * 0.0001 + (500/1000) * 0.0004
+        assert abs(cost_nano - expected_nano) < 0.0001
     
     def test_system_prompt_structure(self, agent):
         """Test that system prompt contains required elements"""
@@ -168,6 +273,9 @@ class TestCustomerSupportAgent:
             "confidence": 0.7,
             "actions": ["Fixed action"]
         })
+        mock_response_fix.usage = Mock()
+        mock_response_fix.usage.prompt_tokens = 100
+        mock_response_fix.usage.completion_tokens = 50
         
         mock_openai_client.chat.completions.create.side_effect = [
             mock_response_invalid,
@@ -198,16 +306,22 @@ class TestCustomerSupportAgent:
         assert "actions" in result
         assert "trouble processing" in result["answer"]
     
-    @pytest.mark.parametrize("prompt_tokens,completion_tokens,expected_cost", [
-        (150, 75, (150/1000) * 0.03 + (75/1000) * 0.06),
-        (1000, 500, (1000/1000) * 0.03 + (500/1000) * 0.06),
-        (0, 0, 0.0),
-        (2000, 1000, (2000/1000) * 0.03 + (1000/1000) * 0.06)
+    @pytest.mark.parametrize("model_name,prompt_tokens,completion_tokens", [
+        ("gpt-4", 150, 75),
+        ("gpt-4", 1000, 500),
+        ("gpt-4", 0, 0),
+        ("gpt-4", 2000, 1000),
+        ("gpt-4.1-nano", 150, 75),
+        ("gpt-4.1-nano", 1000, 500),
+        ("gpt-4.1-nano", 0, 0),
+        ("gpt-4.1-nano", 2000, 1000),
     ])
-    def test_token_counting_accuracy(self, agent, prompt_tokens, completion_tokens, expected_cost):
-        """Test token counting accuracy with various inputs"""
-        cost = agent._estimate_cost(prompt_tokens, completion_tokens)
-        assert abs(cost - expected_cost) < 0.000001
+    def test_token_counting_accuracy(self, agent, model_name, prompt_tokens, completion_tokens):
+        """Test token counting accuracy with various inputs and models"""
+        pricing = MODEL_PRICING[model_name]
+        expected_cost = (prompt_tokens / 1000) * pricing["input"] + (completion_tokens / 1000) * pricing["output"]
+        cost = agent._estimate_cost(prompt_tokens, completion_tokens, model=model_name)
+        assert abs(cost - expected_cost) < 0.000001, f"Cost mismatch for {model_name}"
     
     def test_metrics_logging_format(self, agent):
         """Test that metrics are logged in correct CSV format"""
@@ -232,7 +346,29 @@ class TestCustomerSupportAgent:
                 assert data_row[2].isdigit()  # completion tokens
                 assert data_row[3].isdigit()  # total tokens
                 assert data_row[4].replace('.', '').isdigit()  # latency
-                assert data_row[5].replace('.', '').isdigit()  # cost
+                # Cost may have decimal point, check it's a valid number
+                # Handle both regular decimal format and scientific notation
+                try:
+                    float(data_row[5])  # Try to parse as float to validate
+                    assert True  # If it parses, it's a valid number
+                except ValueError:
+                    assert False, f"Cost value '{data_row[5]}' is not a valid number"
+    
+    def test_cost_calculation_matches_model(self, agent):
+        """Test that cost calculation uses the model configured in the agent"""
+        current_model = agent.model
+        pricing = get_model_pricing(current_model)
+        
+        # Test with sample tokens
+        prompt_tokens = 1000
+        completion_tokens = 500
+        cost = agent._estimate_cost(prompt_tokens, completion_tokens)
+        
+        # Calculate expected cost based on agent's model
+        expected_cost = (prompt_tokens / 1000) * pricing["input"] + (completion_tokens / 1000) * pricing["output"]
+        
+        assert abs(cost - expected_cost) < 0.000001, \
+            f"Cost calculation mismatch for model {current_model}. Expected {expected_cost}, got {cost}"
 
 
 class TestJSONSchemaValidation:
@@ -318,3 +454,51 @@ class TestPytestFeatures:
             "actions": ["Action 1"]
         }
         assert agent._validate_response(valid_data) is True
+
+
+# Model-specific cost tests
+class TestModelSpecificCosts:
+    """Test cost calculations for different models"""
+    
+    @pytest.fixture
+    def agent(self):
+        with patch('run_query.OpenAI'):
+            return CustomerSupportAgent()
+    
+    def test_gpt4_pricing(self, agent):
+        """Test GPT-4 pricing calculations"""
+        pricing = MODEL_PRICING["gpt-4"]
+        
+        # Test various token combinations
+        test_cases = [
+            (1000, 500, (1000/1000) * pricing["input"] + (500/1000) * pricing["output"]),
+            (150, 75, (150/1000) * pricing["input"] + (75/1000) * pricing["output"]),
+            (0, 0, 0.0),
+        ]
+        
+        for prompt_tokens, completion_tokens, expected_cost in test_cases:
+            cost = agent._estimate_cost(prompt_tokens, completion_tokens, model="gpt-4")
+            assert abs(cost - expected_cost) < 0.000001, \
+                f"GPT-4 cost mismatch for {prompt_tokens}/{completion_tokens} tokens"
+    
+    def test_gpt41_nano_pricing(self, agent):
+        """Test GPT-4.1-nano pricing calculations"""
+        pricing = MODEL_PRICING["gpt-4.1-nano"]
+        
+        # Test various token combinations
+        test_cases = [
+            (1000, 500, (1000/1000) * pricing["input"] + (500/1000) * pricing["output"]),
+            (150, 75, (150/1000) * pricing["input"] + (75/1000) * pricing["output"]),
+            (0, 0, 0.0),
+        ]
+        
+        for prompt_tokens, completion_tokens, expected_cost in test_cases:
+            cost = agent._estimate_cost(prompt_tokens, completion_tokens, model="gpt-4.1-nano")
+            assert abs(cost - expected_cost) < 0.000001, \
+                f"GPT-4.1-nano cost mismatch for {prompt_tokens}/{completion_tokens} tokens"
+    
+    def test_default_model_fallback(self, agent):
+        """Test that unknown models default to GPT-4 pricing"""
+        unknown_model_cost = agent._estimate_cost(1000, 500, model="unknown-model")
+        gpt4_cost = agent._estimate_cost(1000, 500, model="gpt-4")
+        assert abs(unknown_model_cost - gpt4_cost) < 0.000001

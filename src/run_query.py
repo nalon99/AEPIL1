@@ -2,6 +2,7 @@ import os
 import json
 import csv
 import time
+import warnings
 from datetime import datetime
 from typing import Dict, Any
 from openai import OpenAI
@@ -9,6 +10,19 @@ from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv(override=True)
+
+# Model pricing per 1M tokens (converted to per 1K tokens)
+# This is exposed as a module-level constant for testing and reuse
+MODEL_PRICING = {
+    "gpt-4": {
+        "input": 30.0 / 1000,   # $30/1M = $0.03/1K
+        "output": 60.0 / 1000    # $60/1M = $0.06/1K
+    },
+    "gpt-4.1-nano": {
+        "input": 0.10 / 1000,   # $0.10/1M = $0.0001/1K
+        "output": 0.40 / 1000   # $0.40/1M = $0.0004/1K
+    }
+}
 
 class CustomerSupportAgent:
     """
@@ -25,7 +39,24 @@ class CustomerSupportAgent:
             self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         
         # Allow model to be configured via environment variable
-        self.model = os.getenv("OPENAI_MODEL", "gpt-4.1-nano")
+        # Default to gpt-4.1-nano if OPENAI_MODEL is not set
+        default_model = "gpt-4.1-nano"
+        env_model = os.getenv("OPENAI_MODEL", default_model)
+        
+        # Validate that the model is in the allowed list
+        allowed_models = list(MODEL_PRICING.keys())
+        if env_model not in allowed_models:
+            warnings.warn(
+                f"OPENAI_MODEL='{env_model}' is not a supported model. "
+                f"Allowed values are: {', '.join(allowed_models)}. "
+                f"Defaulting to '{default_model}'.",
+                UserWarning,
+                stacklevel=2
+            )
+            self.model = default_model
+        else:
+            self.model = env_model
+        
         self.metrics_file = "metrics/metrics.csv"
         self._ensure_metrics_file()
     
@@ -42,29 +73,22 @@ class CustomerSupportAgent:
         """Log query metrics to CSV file"""
         total_tokens = prompt_tokens + completion_tokens
         timestamp = datetime.now().isoformat()
+        # Format cost to avoid scientific notation in CSV (use 10 decimal places for precision)
+        # Strip trailing zeros and decimal point if no fractional part, but keep at least one digit
+        formatted_cost = f"{estimated_cost_usd:.10f}".rstrip('0').rstrip('.')
+        if not formatted_cost or formatted_cost == '-':  # Handle edge cases like 0.0 or negative zero
+            formatted_cost = '0'
         
         with open(self.metrics_file, 'a', newline='') as file:
             writer = csv.writer(file)
-            writer.writerow([timestamp, prompt_tokens, completion_tokens, total_tokens, round(latency_ms), estimated_cost_usd])
+            writer.writerow([timestamp, prompt_tokens, completion_tokens, total_tokens, round(latency_ms), formatted_cost])
     
     def _estimate_cost(self, prompt_tokens: int, completion_tokens: int, model: str = None) -> float:
         """Estimate cost based on model pricing"""
         model = model or self.model
         
-        # Model pricing per 1M tokens (converted to per 1K tokens)
-        pricing = {
-            "gpt-4": {
-                "input": 30.0 / 1000,   # $30/1M = $0.03/1K
-                "output": 60.0 / 1000    # $60/1M = $0.06/1K
-            },
-            "gpt-4.1-nano": {
-                "input": 0.10 / 1000,   # $0.10/1M = $0.0001/1K
-                "output": 0.40 / 1000   # $0.40/1M = $0.0004/1K
-            }
-        }
-        
         # Default to GPT-4 pricing if model not found
-        model_pricing = pricing.get(model, pricing["gpt-4"])
+        model_pricing = MODEL_PRICING.get(model, MODEL_PRICING["gpt-4"])
         # the count of tokens must be converted to per 1K tokens to estimate costs
         prompt_cost = (prompt_tokens / 1000) * model_pricing["input"]
         completion_cost = (completion_tokens / 1000) * model_pricing["output"]
