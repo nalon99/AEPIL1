@@ -20,14 +20,14 @@ In order to monitor usage, per-query metrics (number of tokens, latency, estimat
 
 ## Setup
 
-To run this project at least python 3.9.x is required, then to install required packates follow:    
+To run this project at least python 3.9.x is required, then to install required packages follow:    
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-An OpenAI key must be set in the .env file located in the project folder such as:
+An OpenAI key must be set in the .env file located in the project folder, for example:
 ```bash
 OPENAI_API_KEY=<OpenAI Key>
 OPENAI_MODEL=gpt-4.1-nano
